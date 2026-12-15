@@ -1,0 +1,85 @@
+name: build-dylib
+
+# 纯手机可用：在 GitHub 网页上传 tweak-src.zip（tweak 文件夹压的 zip），
+# Actions 自动在云端 macOS 上编译 XXAssistant.dylib 并发到 Release，
+# 手机浏览器直接下载 dylib，交给 TrollFools 注入。不需要本地电脑。
+
+on:
+  push:
+    paths:
+      - 'tweak/**'
+      - 'tweak-src.zip'
+      - '.github/workflows/build-dylib.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 准备 tweak 源码（支持 tweak-src.zip）
+        run: |
+          set -e
+          if [ ! -f tweak/Makefile ]; then
+            if [ -f tweak-src.zip ]; then
+              rm -rf _unzip && mkdir -p _unzip
+              unzip -q tweak-src.zip -d _unzip
+              if [ -f _unzip/tweak/Makefile ]; then
+                cp -R _unzip/tweak ./tweak
+              elif [ -f _unzip/Makefile ]; then
+                cp -R _unzip ./tweak
+              else
+                echo "tweak-src.zip 里没找到 Makefile / tweak/Makefile"; find _unzip -maxdepth 3; exit 1
+              fi
+            else
+              echo "缺少 tweak/ 目录，也没有 tweak-src.zip"; exit 1
+            fi
+          fi
+          ls -la tweak tweak/src tweak/inc
+
+      - name: 安装 Theos 与 iPhoneOS SDK
+        run: |
+          set -e
+          brew install ldid xz
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos/sdks"
+          git -C "$HOME/theos/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: 编译 XXAssistant.dylib（arm64 + arm64e）
+        run: |
+          set -e
+          cd tweak
+          make stage FINALPACKAGE=1
+          mkdir -p ../dist
+          DYLIB="$(find .theos/_ -name 'XXAssistant.dylib' | head -1)"
+          echo "dylib = $DYLIB"
+          cp "$DYLIB" ../dist/XXAssistant.dylib
+          file ../dist/XXAssistant.dylib || true
+          lipo -info ../dist/XXAssistant.dylib || true
+          ls -la ../dist
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: XXAssistant-dylib
+          path: dist/XXAssistant.dylib
+
+      - name: 发布到 Release（手机可直接下载，无需解压）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag="build-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$tag" dist/XXAssistant.dylib \
+            --title "XXAssistant $tag" \
+            --notes "自动构建 · ${{ github.sha }}"
+          url="https://github.com/${{ github.repository }}/releases/download/$tag/XXAssistant.dylib"
+          echo "### 手机下载地址" >> "$GITHUB_STEP_SUMMARY"
+          echo "$url" >> "$GITHUB_STEP_SUMMARY"
+          echo "DOWNLOAD_URL=$url" >> "$GITHUB_ENV"
